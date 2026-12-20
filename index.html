@@ -61,6 +61,25 @@
   tr.win td { color:var(--acc); font-weight:600; }
   .lobby { display:flex; flex-direction:column; gap:10px; align-items:center; margin:30px auto; max-width:420px; }
   .plist div { padding:6px 12px; background:#10202d; border-radius:8px; margin:4px 0; display:flex; justify-content:space-between; gap:20px; }
+  .front { position:absolute; transform:translate(-50%,-50%); z-index:3; text-align:center; }
+  .front .stack { display:flex; justify-content:center; }
+  .front .card.fc { width:42px; height:58px; font-size:15px; margin-left:-14px; box-shadow:0 2px 8px #0008; }
+  .front .card.fc:first-child { margin-left:0; }
+  .front .card.first { outline:3px solid var(--acc); }
+  .front .lbl { display:inline-block; margin-top:3px; font-size:11px; color:#fff; background:#0007; padding:1px 8px; border-radius:8px; white-space:nowrap; }
+  .pop { animation:pop .4s ease-out; }
+  @keyframes pop { from { transform:scale(.3) translateY(-40px); opacity:0 } to { transform:none; opacity:1 } }
+  .back.fly { animation:fly .45s ease-out; }
+  @keyframes fly { from { transform:translate(var(--dx),var(--dy)); opacity:.3 } to { transform:none; opacity:1 } }
+  .hand .card.fly { animation:handfly .5s ease-out; }
+  @keyframes handfly { from { transform:translateY(-240px) scale(.4); opacity:0 } to { transform:none; opacity:1 } }
+  .deckrow { display:flex; align-items:center; gap:10px; }
+  .deck { position:relative; width:30px; height:42px; }
+  .deck .back { position:absolute; width:26px; height:38px; }
+  .timer { height:6px; background:#2d4357; border-radius:3px; overflow:hidden; width:100%; }
+  .timer i { display:block; height:100%; width:100%; background:var(--acc); }
+  #hist { max-height:120px; overflow-y:auto; padding:6px 10px; font-size:13px; color:#c4d2dd; }
+  #hist div { padding:2px 0; }
   @media (max-width:800px){ #app { grid-template-columns:1fr; grid-template-rows:1fr 160px; } #table { inset:30px 20px; } #centerinfo { padding:20px 30px; } .seat { min-width:80px; padding:4px 6px; font-size:11px; } }
 </style>
 </head>
@@ -76,7 +95,8 @@ const RANKS = {2:'2',3:'3',4:'4',5:'5',6:'6',7:'7',8:'8',9:'9',10:'10',11:'KN',1
 const parts = location.pathname.split('/').filter(Boolean);
 const code = parts[0] === 'r' ? (parts[1] || '').toUpperCase() : null;
 let ws = null, st = null, selected = new Set(), lastPrompt = null, leadValue = 2;
-
+let fullChoice = false, endAt = 0, prevCounts = {}, prevHand = new Set(), prevFront = new Set(), prevRound = null;
+  
 function el(tag, attrs = {}, ...kids) {
   const e = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs)) {
@@ -144,8 +164,9 @@ if (!code) {
 // ---------------- rendering ----------------
 function render() {
   if (!st) return;
-  if (!lastPrompt || !st.prompt || st.prompt.id !== lastPrompt) { selected = new Set(); leadValue = 2; }
+  if (!lastPrompt || !st.prompt || st.prompt.id !== lastPrompt) { selected = new Set(); leadValue = 2; fullChoice = false;}
   lastPrompt = st.prompt ? st.prompt.id : null;
+  endAt = (st.prompt && st.prompt.left != null) ? Date.now() + st.prompt.left * 1000 : 0;
   const keepChat = $('#chatinp') ? $('#chatinp').value : '';
   const hadFocus = document.activeElement && document.activeElement.id === 'chatinp';
   if (!st.started) renderLobby(); else renderGame();
@@ -159,6 +180,9 @@ function sidePanel() {
   return el('div', {id: 'side'},
     el('div', {class: 'sidehead'}, 'Händelser'),
     el('div', {id: 'log'}, st.log.map(m => el('div', {}, m))),
+    el('div', {class: 'sidehead'}, 'Historik'),
+    el('div', {id: 'hist'}, (st.history || []).slice().reverse().map(x => el('div', {},
+      x.tie ? `Runda ${x.round}: oavgjort` : `Runda ${x.round}: ${x.loser} förlorade ${x.points} p mot ${x.winner} (x${x.mult})`))),
     el('div', {class: 'sidehead'}, 'Chatt'),
     el('div', {id: 'chat'}, st.chat.map(m => el('div', {}, el('b', {}, m.name + ': '), m.text))),
     el('form', {id: 'chatform', onsubmit: e => { e.preventDefault(); const i = $('#chatinp'); if (i.value.trim()) { send({t: 'chat', text: i.value}); i.value = ''; } }},
@@ -195,27 +219,55 @@ function renderGame() {
   const n = st.players.length, me = st.you;
   const rel = s => ((s - me) % n + n) % n;
   const isHost = st.host === me;
+  const animate = prevRound !== null && prevRound === st.round;
+  if (prevRound !== st.round) prevCounts = {};
+  const W = Math.max(300, window.innerWidth - 320), H = Math.max(200, window.innerHeight - 280);
   const tw = el('div', {id: 'tablewrap'});
   const table = el('div', {id: 'table'});
   const ci = el('div', {id: 'centerinfo'});
   ci.append(el('div', {class: 'phase'}, st.phase));
   ci.append(el('div', {class: 'small'}, `Runda ${st.round} · Multipel: ${st.mult || '–'}` + (st.table.top_name ? ` · Att slå: ${st.table.top_name}` + (st.table.k ? ` (${st.table.k} kort)` : '') : '')));
-  if (st.table.upcards.length) {
-    ci.append(el('div', {class: 'small'}, 'Uppvända kort:'));
-    const row = el('div', {style: 'display:flex;gap:8px;flex-wrap:wrap;justify-content:center'});
-    st.table.upcards.forEach(u => row.append(el('div', {style: 'text-align:center'}, cardEl(u.card, true), el('div', {class: 'small'}, st.players[u.seat].name))));
-    ci.append(row);
+  if (st.deck > 0) {
+    const stack = el('div', {class: 'deck'});
+    for (let i = 0; i < 3; i++) stack.append(el('div', {class: 'back', style: `left:${i * 2}px;top:${-i * 2}px`}));
+    ci.append(el('div', {class: 'deckrow'}, stack, el('span', {class: 'small'}, st.deck + ' kort i leken')));
   }
-  if (st.table.offer) {
-    ci.append(el('div', {class: 'playrow'}, el('span', {class: 'who'}, 'Erbjuds ' + st.players[st.table.offer.seat].name), st.table.offer.cards.map(c => cardEl(c, true))));
-  }
-  st.table.plays.forEach(p => ci.append(el('div', {class: 'playrow'},
-    el('span', {class: 'who'}, st.players[p.seat].name), p.cards.map(c => cardEl(c, true)), el('span', {class: 'small'}, p.label))));
   table.append(ci);
   tw.append(table);
+
+  // kort framför spelarna: uppvända kort, lagda kort, erbjudet kort
+  const F = {};
+  const grp = s => F[s] || (F[s] = {cards: [], label: '', tags: new Set()});
+  st.table.upcards.forEach(u => { const g = grp(u.seat); g.cards.push({c: u.card, key: 'u' + u.tag + u.card.c, first: u.tag === 'first'}); g.tags.add(u.tag); });
+  Object.values(F).forEach(g => g.label = g.tags.has('first') && g.tags.has('flop') ? 'Första kortet + flopp' : g.tags.has('first') ? 'Första kortet' : 'Flopp');
+  st.table.plays.forEach((p, i) => { const g = grp(p.seat); g.cards = p.cards.map(c => ({c, key: 'p' + i + p.seat + c.c})); g.label = p.label; });
+  if (st.table.offer) { const o = st.table.offer, g = grp(o.seat); g.cards = o.cards.map(c => ({c, key: 'o' + c.c})); g.label = 'erbjuds'; }
+  const newFront = new Set();
+  Object.entries(F).forEach(([s, g]) => {
+    const [x, y] = seatPos(rel(+s), n);
+    const fx = x + (50 - x) * 0.45, fy = y + (50 - y) * 0.45;
+    const stack = el('div', {class: 'stack'});
+    g.cards.forEach(o => {
+      const e = cardEl(o.c); e.classList.add('fc');
+      if (o.first) e.classList.add('first');
+      if (animate && !prevFront.has(o.key)) e.classList.add('pop');
+      newFront.add(o.key); stack.append(e);
+    });
+    tw.append(el('div', {class: 'front', style: `left:${fx}%;top:${fy}%`}, stack, el('div', {class: 'lbl'}, g.label)));
+  });
+  prevFront = newFront;
+
+  const newCounts = {};
   st.players.forEach(p => {
     const [x, y] = seatPos(rel(p.seat), n);
-    const backs = el('div', {class: 'backs'}); for (let i = 0; i < p.cards; i++) backs.append(el('div', {class: 'back'}));
+    const prev = prevCounts[p.seat] || 0;
+    const backs = el('div', {class: 'backs'});
+    for (let i = 0; i < p.cards; i++) {
+      const b = el('div', {class: 'back'});
+      if (animate && i >= prev) { b.classList.add('fly'); b.style.setProperty('--dx', ((50 - x) / 100 * W) + 'px'); b.style.setProperty('--dy', ((50 - y) / 100 * H) + 'px'); }
+      backs.append(b);
+    }
+    newCounts[p.seat] = p.cards;
     const seat = el('div', {class: 'seat' + (p.acting ? ' acting' : '') + (p.seat === me ? ' me' : ''), style: `left:${x}%;top:${y}%`},
       el('div', {class: 'nm'}, p.name + (p.bot ? ' 🤖' : ''), p.dealer ? el('span', {class: 'badge'}, 'D') : null),
       el('div', {class: 'pts'}, p.total + ' p · ' + p.cards + ' kort'),
@@ -224,18 +276,25 @@ function renderGame() {
       (isHost && !p.bot && p.seat !== me && !p.connected) ? el('button', {style: 'padding:2px 8px;font-size:11px;margin-top:3px', onclick: () => send({t: 'takeover', seat: p.seat})}, 'Ersätt med bot') : null);
     tw.append(seat);
   });
+  prevCounts = newCounts;
+
   const action = el('div', {id: 'action'});
   renderAction(action);
   const canPick = st.prompt && ['discard', 'lead', 'respond'].includes(st.prompt.kind);
   const hand = el('div', {class: 'hand' + (canPick ? ' pick' : '')});
+  const newHand = new Set();
   st.hand.forEach(c => {
     const e = cardEl(c);
     if (selected.has(c.c)) e.classList.add('sel');
+    if (animate && !prevHand.has(c.c)) e.classList.add('fly');
+    newHand.add(c.c);
     if (canPick) e.addEventListener('click', () => {
       selected.has(c.c) ? selected.delete(c.c) : selected.add(c.c); render();
     });
     hand.append(e);
   });
+  prevHand = newHand;
+  prevRound = st.round;
   root.replaceChildren(el('div', {id: 'app'},
     el('div', {id: 'main'},
       el('div', {id: 'topbar'}, el('b', {}, 'GURSCH'), el('span', {class: 'small'}, 'Bord ' + st.room), el('span', {class: 'sp'}),
@@ -243,17 +302,35 @@ function renderGame() {
       tw, el('div', {id: 'bottom'}, action, hand)),
     sidePanel()));
 }
-
 function btn(label, fn, primary, disabled) {
   return el('button', {class: primary ? 'primary' : '', onclick: fn, disabled: disabled ? 'disabled' : null}, label);
 }
-function callButtons(withKeep) {
+function callButtons(withKeep, asObj) {
+  const go = v => asObj ? act({n: v, full: fullChoice}) : act(v);
   const out = [];
   if (withKeep) out.push(btn('Behåll', () => act(null)));
-  out.push(btn('Game', () => act(0), true));
-  for (let i = 1; i <= 5; i++) out.push(btn(String(i), () => act(i)));
+  out.push(btn('Game', () => go(0), true));
+  for (let i = 1; i <= 5; i++) out.push(btn(String(i), () => go(i)));
   return out;
 }
+function multButtons(withKeep) {
+  const out = [];
+  if (withKeep) out.push(btn('Behåll', () => act(null)));
+  for (let i = 1; i <= 10; i++) out.push(btn('x' + i, () => act(i)));
+  out.push(btn('Dolt kort', () => act('h'), true));
+  return out;
+}
+function timerEl() {
+  return el('div', {style: 'flex-basis:100%'}, el('div', {class: 'timer'}, el('i', {id: 'timerfill'})), el('span', {class: 'small', id: 'timerlbl'}, ''));
+}
+function updateTimer() {   // 20 s – samma som TURN_SECONDS i server.py
+  const f = $('#timerfill'); if (!f || !endAt) return;
+  const left = Math.max(0, endAt - Date.now());
+  f.style.width = (left / 20000 * 100) + '%';
+  f.style.background = left < 5000 ? '#d6403a' : '';
+  const l = $('#timerlbl'); if (l) l.textContent = Math.ceil(left / 1000) + ' s';
+}
+setInterval(updateTimer, 200);
 
 function renderAction(box) {
   const p = st.prompt;
@@ -264,18 +341,29 @@ function renderAction(box) {
   }
   const T = t => box.append(el('span', {class: 'title'}, t));
   const d = p.data;
+  if (p.left != null) box.append(timerEl());
   switch (p.kind) {
     case 'multiplier':
       T('Välj multipel för rundan:');
       for (let i = 1; i <= 10; i++) box.append(btn('x' + i, () => act(i)));
       box.append(btn('Dolt kort', () => act('h'), true));
       break;
+    case 'mult_propose':
+      T('Föreslå multipel för rundan:'); box.append(...multButtons(false));
+      break;
+    case 'mult_revise': {
+      const pr = Object.entries(d.proposals).map(([s, v]) => `${st.players[s].name}: ${v === 'h' ? 'dolt' : 'x' + v}`).join(' · ');
+      T('Förslag – ' + pr + '. Ändra? (lägsta gäller)'); box.append(...multButtons(true));
+      break;
+    }  
     case 'full_swap':
       T('Du har inga klädda kort eller ess. Byta alla fem?');
       box.append(btn('Ja, byt alla', () => act(true), true), btn('Nej', () => act(false)));
       break;
     case 'call':
-      T('Du vann floppen – hur många kort slänger du?'); box.append(...callButtons(false));
+      T('Du vann floppen – hur många kort slänger du?');
+      if (d.can_full) box.append(btn(fullChoice ? '✓ Byter alla fem' : 'Byt alla fem (inga klädda kort)', () => { fullChoice = !fullChoice; render(); }, fullChoice));
+      box.append(...callButtons(false, true));
       break;
     case 'join_swap':
       T(`${d.who} slänger ${d.n} kort. Slänga exakt ${d.n}? (Nej = inga, och ur senare byten)`);
