@@ -20,13 +20,13 @@ import traceback
 from aiohttp import web, WSMsgType
 
 from gursch import (SUITS, GROUP_NAMES, Card, analyse, capture_options, classify_play,
-                    forced_play, keep_score, rank_name, sort_key, weak_count)
+                    forced_play, bot_choose, keep_score, rank_name, sort_key, weak_count)
 from collections import Counter
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
 ROOMS = {}
-
+TURN_SECONDS = 20
 
 def code_of(c):
     return f"{c.rank}{c.suit}"
@@ -55,6 +55,7 @@ class Prompt:
         self.id, self.kind, self.data = pid, kind, data
         self.validate, self.bot_fn = validate, bot_fn
         self.fut = asyncio.get_running_loop().create_future()
+        self.deadline = None
 
 
 # --------------------------------------------------------------------------
@@ -103,6 +104,7 @@ class Room:
         self.phase, self.mult_label, self.round, self.result = "Lobby", None, 0, None
         self.dealer = 0
         self.totals = {}
+        self.history = []
 
     @property
     def host(self):
@@ -122,7 +124,7 @@ class Room:
         t = self.table
         offer = t["offer"]
         return {
-            "upcards": [{"seat": s, "card": card_json(c)} for s, c in t["upcards"]],
+            "upcards": [{"seat": u["seat"], "card": card_json(u["card"]), "tag": u["tag"]} for u in t["upcards"]],
             "offer": {"seat": offer["seat"], "cards": [card_json(c) for c in offer["cards"]]} if offer else None,
             "plays": [{"seat": p["seat"], "cards": [card_json(c) for c in p["cards"]], "label": p["label"]}
                       for p in t["plays"]],
@@ -142,8 +144,9 @@ class Room:
             "hand": [card_json(c) for c in sorted(self.hands.get(seat, []), key=sort_key)] if seat is not None else [],
             "table": self.table_json(), "phase": self.phase, "mult": self.mult_label, "round": self.round,
             "log": self.log_lines[-80:], "chat": self.chat[-60:],
-            "prompt": {"id": pr.id, "kind": pr.kind, "data": pr.data} if pr else None,
-            "result": self.result,
+            "prompt": {"id": pr.id, "kind": pr.kind, "data": pr.data,
+                       "left": (max(0.0, round(pr.deadline - time.time(), 1)) if pr.deadline else None)} if pr else None,
+            "result": self.result, "deck": len(self.deck), "history": self.history[-30:],
         }
 
     async def broadcast(self):
@@ -168,15 +171,24 @@ class Room:
                 pass
 
     # ---------- frågor till spelare ----------
-    async def ask_seat(self, seat, kind, data, validate, bot_fn):
+    async def ask_seat(self, seat, kind, data, validate, bot_fn, timed=True):
         if self.players[seat].bot:
             return bot_fn()
         self.pid += 1
         pr = Prompt(self.pid, kind, data, validate, bot_fn)
+        pr.deadline = time.time() + TURN_SECONDS if timed else None
         self.prompts[seat] = pr
         await self.broadcast()
         try:
-            return await pr.fut
+            if not timed:
+                return await pr.fut
+            done, _ = await asyncio.wait([pr.fut], timeout=TURN_SECONDS)
+            if done:
+                return pr.fut.result()
+            res = pr.bot_fn()  # tiden är slut -> spela automatiskt
+            pr.fut.set_result(res)
+            self.log(f"{self.nm(seat)} hann inte svara – spelar automatiskt.")
+            return res
         finally:
             self.prompts.pop(seat, None)
 
@@ -311,29 +323,39 @@ class Room:
         hands = self.hands
         participants = set()
 
-        # helgardering: inga klädda kort/ess
+        # helgardering (inga klädda kort/ess) avgörs samtidigt som vinnaren av floppen väljer
         cand = [s for s in order if all(c.rank < 11 for c in hands[s])]
-        if cand:
-            self.phase = "Helgardering"
-            takes = await asyncio.gather(*(
-                self.ask_seat(s, "full_swap", {}, v_bool, lambda: True) for s in cand))
-            full = {}
-            for s, take in zip(cand, takes):
-                if take:
-                    full[s] = list(hands[s])
-                    hands[s].clear()
-                    self.log(f"{self.nm(s)} byter alla fem kort (inga klädda kort/ess).")
-            if full:
-                await self.exchange(full, order)
-                participants |= set(full)
-        else:
-            full = {}
-
-        # byte 1
         self.phase = "Byte 1"
         self.log("--- Byte 1 ---")
-        n = await self.ask_seat(
-            winner, "call", {}, v_num(0, 5), lambda: self.bot_call(winner))
+
+        def call_val(v):
+            if isinstance(v, dict):
+                n_, full_ = v.get("n"), v.get("full", False)
+                if (isinstance(n_, int) and not isinstance(n_, bool) and 0 <= n_ <= 5
+                        and isinstance(full_, bool)):
+                    return True, (n_, full_)
+                return False, "Ogiltigt val."
+            ok, res_ = v_num(0, 5)(v)
+            return (True, (res_, False)) if ok else (False, res_)
+
+        others_c = [s for s in cand if s != winner]
+        res = await asyncio.gather(
+            self.ask_seat(winner, "call", {"can_full": winner in cand}, call_val,
+                          lambda: (self.bot_call(winner), winner in cand)),
+            *(self.ask_seat(s, "full_swap", {}, v_bool, lambda: True) for s in others_c))
+        n, win_full = res[0]
+        takes = dict(zip(others_c, res[1:]))
+        if winner in cand:
+            takes[winner] = win_full
+        full = {}
+        for s in cand:
+            if takes.get(s):
+                full[s] = list(hands[s])
+                hands[s].clear()
+                self.log(f"{self.nm(s)} byter alla fem kort (inga klädda kort/ess).")
+        if full:
+            await self.exchange(full, order)
+            participants |= set(full)
         if n == 0:
             self.log(f"{self.nm(winner)} säger game!")
             return
@@ -419,8 +441,7 @@ class Room:
             return True, cards
 
         def bot():
-            opts = capture_options(hand, k, top)
-            return opts[0][2] if opts else forced_play(hand, k, top)
+            return bot_choose(hand, k, top)
 
         forced = [code_of(c) for c in forced_play(hand, k, top)]
         return await self.ask_seat(seat, "respond",
@@ -463,6 +484,10 @@ class Room:
                     self.table["top"] = top
                     lab = f"{GROUP_NAMES.get(k, '')}{rank_name(val)} – tar ledningen"
                     self.log(f"{self.nm(s)} lägger {lab}: {fmt(resp)}")
+                elif kind == "match":
+                    winner = s
+                    lab = "matchar med 7:a – tar ledningen"
+                    self.log(f"{self.nm(s)} matchar {rank_name(top)} med: {fmt(resp)} – tar ledningen")
                 else:
                     lab = "kan inte höja"
                     self.log(f"{self.nm(s)} kan inte höja och lägger: {fmt(resp)}")
@@ -473,6 +498,41 @@ class Room:
             await self.update(1.8)
             leader = winner
 
+    @staticmethod
+    def mord(v):
+        return 99 if v == "h" else v
+
+    async def negotiate_mult(self):
+        parts = list(range(len(self.players)))
+        self.phase = f"Runda {self.round}: multipel"
+        self.log("--- Multipel: alla föreslår ---")
+        label = lambda v: "dolt kort" if v == "h" else f"x{v}"
+        props = dict(zip(parts, await asyncio.gather(*(
+            self.ask_seat(s, "mult_propose", {}, v_mult, lambda: self.rng.choice([1, 2, 3, "h"]))
+            for s in parts))))
+        for s in parts:
+            self.log(f"{self.nm(s)} föreslår {label(props[s])}")
+        for _ in range(6):
+            if len(set(props.values())) == 1:
+                break
+            mn = min(props.values(), key=self.mord)
+            shown = {str(s): props[s] for s in parts}
+            news = await asyncio.gather(*(
+                self.ask_seat(s, "mult_revise", {"proposals": shown, "mine": props[s]},
+                              lambda v: (True, None) if v is None else v_mult(v),
+                              lambda s=s: (mn if self.mord(props[s]) > self.mord(mn) else None))
+                for s in parts))
+            changed = False
+            for s, new in zip(parts, news):
+                if new is not None and new != props[s]:
+                    props[s], changed = new, True
+                    self.log(f"{self.nm(s)} ändrar till {label(new)}")
+            if not changed:
+                break
+        res = min(props.values(), key=self.mord)
+        self.log(f"Överenskommet: {label(res)}")
+        return res
+    
     # ---------- en hel giv ----------
     async def play_round(self):
         n = len(self.players)
@@ -483,8 +543,7 @@ class Room:
         self.table.update(upcards=[], offer=None, plays=[], top=None, k=None, leader=None)
         self.new_deck()
         self.log(f"=== RUNDA {self.round} – giv av {self.nm(self.dealer)} ===")
-        self.phase = f"Runda {self.round}: {self.nm(self.dealer)} väljer multipel"
-        mult = await self.ask_seat(self.dealer, "multiplier", {}, v_mult, lambda: self.rng.choice([1, 2, 3, "h"]))
+        mult = await self.negotiate_mult()
         if mult == "h":
             self.hidden = self.deck.pop()
             self.mult_label = "Dolt kort (2–E)"
@@ -494,23 +553,29 @@ class Room:
             self.log(f"Multipel: x{mult}")
 
         order = [(self.dealer + 1 + i) % n for i in range(n)]
+        self.phase = "Delar ut korten"
+        await self.update(0.8)
         first = True
         for _ in range(4):
             for s in order:
                 c = self.deck.pop()
                 self.hands[s].append(c)
                 if first:
-                    self.table["upcards"].append((s, c))
+                    self.table["upcards"].append({"seat": s, "card": c, "tag": "first"})
                     self.log(f"Första kortet (uppvänt): {c} till {self.nm(s)}")
                     first = False
+                    await self.update(2.2)
+                else:
+                    await self.update(0.25)
         self.phase = "Floppen"
         up = {}
         for s in order:
             c = self.deck.pop()
             self.hands[s].append(c)
             up[s] = c
+            self.table["upcards"].append({"seat": s, "card": c, "tag": "flop"})
             self.log(f"{self.nm(s)} får {c} uppvänt")
-        self.table["upcards"] = [(s, up[s]) for s in order]
+            await self.update(0.7)
         winner, best = order[0], up[order[0]].rank
         for s in order:
             if up[s].rank >= best:
@@ -533,6 +598,11 @@ class Room:
             rows.append({"seat": s, "name": self.nm(s), "out": s == goer, "winner": raw[s] == best_raw,
                          "cards": [str(c) for c in sorted(self.hands[s], key=sort_key)],
                          "raw": raw[s], "score": score, "total": self.totals[s]})
+        loser = max(rows, key=lambda r: r["raw"])
+        winr = min(rows, key=lambda r: r["raw"])
+        self.history.append({"round": self.round, "mult": mult_value, "winner": winr["name"],
+                             "loser": loser["name"], "points": (loser["raw"] - winr["raw"]) * mult_value,
+                             "tie": loser["raw"] == winr["raw"]})
         self.result = {"round": self.round, "mult": mult_value,
                        "hidden": str(self.hidden) if self.hidden else None, "rows": rows}
         for r in rows:
@@ -548,7 +618,7 @@ class Room:
                 hs = self.host
                 choice = await self.ask_seat(
                     hs, "next_round", {}, lambda v: (True, v) if v in ("next", "stop") else (False, "Ogiltigt."),
-                    lambda: "next")
+                    lambda: "next", timed=False)
                 if choice == "stop":
                     break
         except asyncio.CancelledError:
