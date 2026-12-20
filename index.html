@@ -1,0 +1,348 @@
+<!DOCTYPE html>
+<html lang="sv">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gursch</title>
+<style>
+  :root { --bg:#14202b; --felt:#1f6b4a; --felt2:#175438; --panel:#1c2c3a; --ink:#e8eef3; --mut:#8ea3b4; --acc:#f2b84b; --red:#d6403a; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:system-ui,sans-serif; background:var(--bg); color:var(--ink); height:100vh; overflow:hidden; }
+  button { font:inherit; cursor:pointer; border:0; border-radius:8px; padding:8px 14px; background:#2d4357; color:var(--ink); }
+  button:hover:not(:disabled) { background:#3a566f; }
+  button.primary { background:var(--acc); color:#222; font-weight:600; }
+  button:disabled { opacity:.4; cursor:default; }
+  input, select { font:inherit; padding:8px 10px; border-radius:8px; border:1px solid #35506a; background:#10202d; color:var(--ink); }
+  .center { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:14px; height:100vh; text-align:center; }
+  h1 { margin:0; letter-spacing:3px; }
+  #app { display:grid; grid-template-columns:1fr 300px; height:100vh; }
+  #main { display:flex; flex-direction:column; min-width:0; }
+  #side { background:var(--panel); display:flex; flex-direction:column; border-left:1px solid #2a4054; min-height:0; }
+  #log, #chat { overflow-y:auto; padding:8px 10px; font-size:13px; flex:1; min-height:0; }
+  #log div { padding:2px 0; color:#c4d2dd; }
+  #chat div b { color:var(--acc); }
+  #chatform { display:flex; gap:6px; padding:8px; border-top:1px solid #2a4054; }
+  #chatform input { flex:1; min-width:0; }
+  .sidehead { padding:6px 10px; font-size:12px; color:var(--mut); text-transform:uppercase; border-top:1px solid #2a4054; }
+  #topbar { display:flex; gap:12px; align-items:center; padding:8px 14px; background:var(--panel); font-size:14px; flex-wrap:wrap; }
+  #topbar .sp { flex:1; }
+  #tablewrap { flex:1; position:relative; min-height:260px; }
+  #table { position:absolute; inset:34px 70px; border-radius:50%/45%; background:radial-gradient(var(--felt),var(--felt2)); border:8px solid #4b3524; box-shadow:inset 0 0 40px #0006; }
+  #centerinfo { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:6px; padding:30px 90px; text-align:center; }
+  .phase { font-weight:600; }
+  .small { font-size:12px; color:#cfe3d8; }
+  .playrow { display:flex; align-items:center; gap:8px; }
+  .playrow .who { font-size:12px; min-width:70px; text-align:right; color:#dff; }
+  .seat { position:absolute; transform:translate(-50%,-50%); background:var(--panel); border:2px solid #2d4357; border-radius:12px; padding:6px 10px; min-width:110px; text-align:center; font-size:13px; }
+  .seat.acting { border-color:var(--acc); box-shadow:0 0 12px var(--acc); }
+  .seat.me { border-color:#58a6ff; }
+  .seat .nm { font-weight:600; }
+  .seat .pts { color:var(--mut); font-size:12px; }
+  .seat .badge { display:inline-block; background:var(--acc); color:#222; border-radius:50%; width:18px; height:18px; line-height:18px; font-size:11px; font-weight:700; margin-left:4px; }
+  .seat .off { color:#f08080; font-size:11px; }
+  .backs { display:flex; justify-content:center; gap:2px; margin-top:4px; min-height:18px; }
+  .back { width:12px; height:18px; border-radius:2px; background:linear-gradient(135deg,#3b6fb0,#1c3d6b); border:1px solid #fff5; }
+  .card { display:inline-flex; align-items:center; justify-content:center; width:44px; height:62px; border-radius:6px; background:#fafafa; color:#222; font-weight:700; font-size:16px; border:1px solid #999; user-select:none; }
+  .card.red { color:var(--red); }
+  .card.small { width:34px; height:48px; font-size:13px; }
+  .hand .card { width:56px; height:80px; font-size:20px; margin:0 3px; transition:transform .1s; }
+  .hand .card.sel { transform:translateY(-14px); outline:3px solid var(--acc); }
+  .hand.pick .card { cursor:pointer; }
+  #bottom { background:var(--panel); padding:8px 14px 12px; }
+  #action { min-height:46px; display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-bottom:8px; }
+  #action .title { font-weight:600; margin-right:10px; }
+  .hand { display:flex; justify-content:center; min-height:96px; padding-top:16px; flex-wrap:wrap; }
+  #toast { position:fixed; top:14px; left:50%; transform:translateX(-50%); background:var(--acc); color:#222; padding:8px 16px; border-radius:8px; font-weight:600; display:none; z-index:20; }
+  #toast.err { background:var(--red); color:#fff; }
+  #modal { position:fixed; inset:0; background:#000a; display:none; align-items:center; justify-content:center; z-index:10; }
+  #modal .box { background:var(--panel); padding:20px 26px; border-radius:14px; max-width:560px; width:92%; max-height:90vh; overflow:auto; }
+  table.res { width:100%; border-collapse:collapse; margin-top:10px; font-size:14px; }
+  table.res td, table.res th { padding:5px 6px; border-bottom:1px solid #2a4054; text-align:left; }
+  tr.win td { color:var(--acc); font-weight:600; }
+  .lobby { display:flex; flex-direction:column; gap:10px; align-items:center; margin:30px auto; max-width:420px; }
+  .plist div { padding:6px 12px; background:#10202d; border-radius:8px; margin:4px 0; display:flex; justify-content:space-between; gap:20px; }
+  @media (max-width:800px){ #app { grid-template-columns:1fr; grid-template-rows:1fr 160px; } #table { inset:30px 20px; } #centerinfo { padding:20px 30px; } .seat { min-width:80px; padding:4px 6px; font-size:11px; } }
+</style>
+</head>
+<body>
+<div id="toast"></div>
+<div id="root"></div>
+<div id="modal"><div class="box" id="modalbox"></div></div>
+
+<script>
+const $ = s => document.querySelector(s);
+const root = $('#root');
+const RANKS = {2:'2',3:'3',4:'4',5:'5',6:'6',7:'7',8:'8',9:'9',10:'10',11:'KN',12:'D',13:'K',14:'E'};
+const parts = location.pathname.split('/').filter(Boolean);
+const code = parts[0] === 'r' ? (parts[1] || '').toUpperCase() : null;
+let ws = null, st = null, selected = new Set(), lastPrompt = null, leadValue = 2;
+
+function el(tag, attrs = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === 'class') e.className = v;
+    else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+    else e.setAttribute(k, v);
+  }
+  for (const k of kids.flat()) if (k != null) e.append(k.nodeType ? k : document.createTextNode(k));
+  return e;
+}
+function toast(msg, err) {
+  const t = $('#toast'); t.textContent = msg; t.className = err ? 'err' : ''; t.style.display = 'block';
+  clearTimeout(toast.h); toast.h = setTimeout(() => t.style.display = 'none', 3500);
+}
+function cardEl(c, small) {
+  const red = c.s === '♥' || c.s === '♦';
+  return el('div', {class: 'card' + (red ? ' red' : '') + (small ? ' small' : '')}, c.n);
+}
+function send(o) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(o)); }
+function act(value) { if (st && st.prompt) send({t: 'act', id: st.prompt.id, value}); }
+
+// ---------------- startsida ----------------
+if (!code) {
+  root.append(el('div', {class: 'center'},
+    el('h1', {}, 'GURSCH'),
+    el('div', {class: 'small'}, 'Skapa ett bord och dela länken med dina vänner (2–6 spelare, bots kan fylla upp).'),
+    el('button', {class: 'primary', onclick: async () => {
+      const r = await fetch('/api/create', {method: 'POST'}); const j = await r.json();
+      location.href = '/r/' + j.code;
+    }}, 'Skapa nytt bord'),
+    el('div', {}, el('input', {id: 'joincode', placeholder: 'Bordskod', maxlength: 5, style: 'width:110px;text-transform:uppercase'}), ' ',
+      el('button', {onclick: () => { const c = $('#joincode').value.trim(); if (c) location.href = '/r/' + c.toUpperCase(); }}, 'Gå med'))
+  ));
+} else {
+  const tokKey = 'gursch_token_' + code, nameKey = 'gursch_name';
+  let token = localStorage.getItem(tokKey);
+  if (!token) { token = crypto.randomUUID().replace(/-/g, ''); localStorage.setItem(tokKey, token); }
+  function connect(name) {
+    const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+    ws = new WebSocket(`${proto}://${location.host}/ws/${code}`);
+    ws.onopen = () => send({t: 'join', name, token});
+    ws.onmessage = e => {
+      const m = JSON.parse(e.data);
+      if (m.t === 'state') { st = m; render(); }
+      else if (m.t === 'toast') toast(m.msg);
+      else if (m.t === 'error') toast(m.msg, true);
+    };
+    ws.onclose = () => setTimeout(() => connect(name), 1500);
+  }
+  const saved = localStorage.getItem(nameKey);
+  if (saved && localStorage.getItem('gursch_joined_' + code)) connect(saved); else renderJoin();
+
+  function renderJoin() {
+    root.replaceChildren(el('div', {class: 'center'},
+      el('h1', {}, 'GURSCH'), el('div', {class: 'small'}, 'Bord ' + code),
+      el('input', {id: 'nameinp', placeholder: 'Ditt namn', maxlength: 20, value: saved || ''}),
+      el('button', {class: 'primary', onclick: () => {
+        const n = $('#nameinp').value.trim() || 'Spelare';
+        localStorage.setItem(nameKey, n); localStorage.setItem('gursch_joined_' + code, '1'); connect(n);
+      }}, 'Sätt dig vid bordet')));
+  }
+}
+
+// ---------------- rendering ----------------
+function render() {
+  if (!st) return;
+  if (!lastPrompt || !st.prompt || st.prompt.id !== lastPrompt) { selected = new Set(); leadValue = 2; }
+  lastPrompt = st.prompt ? st.prompt.id : null;
+  const keepChat = $('#chatinp') ? $('#chatinp').value : '';
+  const hadFocus = document.activeElement && document.activeElement.id === 'chatinp';
+  if (!st.started) renderLobby(); else renderGame();
+  renderResult();
+  const ci = $('#chatinp'); if (ci) { ci.value = keepChat; if (hadFocus) ci.focus(); }
+  const l = $('#log'); if (l) l.scrollTop = l.scrollHeight;
+  const c = $('#chat'); if (c) c.scrollTop = c.scrollHeight;
+}
+
+function sidePanel() {
+  return el('div', {id: 'side'},
+    el('div', {class: 'sidehead'}, 'Händelser'),
+    el('div', {id: 'log'}, st.log.map(m => el('div', {}, m))),
+    el('div', {class: 'sidehead'}, 'Chatt'),
+    el('div', {id: 'chat'}, st.chat.map(m => el('div', {}, el('b', {}, m.name + ': '), m.text))),
+    el('form', {id: 'chatform', onsubmit: e => { e.preventDefault(); const i = $('#chatinp'); if (i.value.trim()) { send({t: 'chat', text: i.value}); i.value = ''; } }},
+      el('input', {id: 'chatinp', placeholder: 'Skriv…', maxlength: 200, autocomplete: 'off'}), el('button', {}, 'Skicka')));
+}
+
+function renderLobby() {
+  const isHost = st.host === st.you;
+  const link = location.href;
+  root.replaceChildren(el('div', {id: 'app'},
+    el('div', {id: 'main'},
+      el('div', {class: 'lobby'},
+        el('h1', {}, 'GURSCH'),
+        el('div', {class: 'small'}, 'Bord ' + st.room + ' – dela länken:'),
+        el('div', {}, el('input', {value: link, readonly: 'readonly', style: 'width:290px', onclick: e => e.target.select()}), ' ',
+          el('button', {onclick: () => { navigator.clipboard.writeText(link); toast('Länk kopierad'); }}, 'Kopiera')),
+        el('div', {class: 'plist', style: 'width:100%'}, st.players.map(p =>
+          el('div', {}, el('span', {}, p.name + (p.seat === st.you ? ' (du)' : '') + (p.seat === st.host ? ' ★' : '') + (p.bot ? ' 🤖' : '')),
+            el('span', {}, p.bot && isHost ? el('button', {onclick: () => send({t: 'remove_bot', seat: p.seat})}, 'Ta bort') : (p.connected ? '' : 'frånkopplad'))))),
+        isHost ? el('div', {style: 'display:flex;gap:10px'},
+          el('button', {onclick: () => send({t: 'add_bot'}), disabled: st.players.length >= 6 ? 'disabled' : null}, 'Lägg till bot'),
+          el('button', {class: 'primary', onclick: () => send({t: 'start'}), disabled: st.players.length < 2 ? 'disabled' : null}, 'Starta spelet'))
+          : el('div', {class: 'small'}, 'Väntar på att värden startar spelet…'),
+        el('div', {class: 'small'}, '2–6 spelare. Skippa inte ★ – värden styr starten.'))),
+    sidePanel()));
+}
+
+function seatPos(i, n) {
+  const ang = Math.PI / 2 + (2 * Math.PI * i) / n;   // jag längst ner
+  return [50 + 47 * Math.cos(ang), 50 + 47 * Math.sin(ang)];
+}
+
+function renderGame() {
+  const n = st.players.length, me = st.you;
+  const rel = s => ((s - me) % n + n) % n;
+  const isHost = st.host === me;
+  const tw = el('div', {id: 'tablewrap'});
+  const table = el('div', {id: 'table'});
+  const ci = el('div', {id: 'centerinfo'});
+  ci.append(el('div', {class: 'phase'}, st.phase));
+  ci.append(el('div', {class: 'small'}, `Runda ${st.round} · Multipel: ${st.mult || '–'}` + (st.table.top_name ? ` · Att slå: ${st.table.top_name}` + (st.table.k ? ` (${st.table.k} kort)` : '') : '')));
+  if (st.table.upcards.length) {
+    ci.append(el('div', {class: 'small'}, 'Uppvända kort:'));
+    const row = el('div', {style: 'display:flex;gap:8px;flex-wrap:wrap;justify-content:center'});
+    st.table.upcards.forEach(u => row.append(el('div', {style: 'text-align:center'}, cardEl(u.card, true), el('div', {class: 'small'}, st.players[u.seat].name))));
+    ci.append(row);
+  }
+  if (st.table.offer) {
+    ci.append(el('div', {class: 'playrow'}, el('span', {class: 'who'}, 'Erbjuds ' + st.players[st.table.offer.seat].name), st.table.offer.cards.map(c => cardEl(c, true))));
+  }
+  st.table.plays.forEach(p => ci.append(el('div', {class: 'playrow'},
+    el('span', {class: 'who'}, st.players[p.seat].name), p.cards.map(c => cardEl(c, true)), el('span', {class: 'small'}, p.label))));
+  table.append(ci);
+  tw.append(table);
+  st.players.forEach(p => {
+    const [x, y] = seatPos(rel(p.seat), n);
+    const backs = el('div', {class: 'backs'}); for (let i = 0; i < p.cards; i++) backs.append(el('div', {class: 'back'}));
+    const seat = el('div', {class: 'seat' + (p.acting ? ' acting' : '') + (p.seat === me ? ' me' : ''), style: `left:${x}%;top:${y}%`},
+      el('div', {class: 'nm'}, p.name + (p.bot ? ' 🤖' : ''), p.dealer ? el('span', {class: 'badge'}, 'D') : null),
+      el('div', {class: 'pts'}, p.total + ' p · ' + p.cards + ' kort'),
+      p.seat !== me ? backs : null,
+      (!p.connected && !p.bot) ? el('div', {class: 'off'}, 'frånkopplad') : null,
+      (isHost && !p.bot && p.seat !== me && !p.connected) ? el('button', {style: 'padding:2px 8px;font-size:11px;margin-top:3px', onclick: () => send({t: 'takeover', seat: p.seat})}, 'Ersätt med bot') : null);
+    tw.append(seat);
+  });
+  const action = el('div', {id: 'action'});
+  renderAction(action);
+  const canPick = st.prompt && ['discard', 'lead', 'respond'].includes(st.prompt.kind);
+  const hand = el('div', {class: 'hand' + (canPick ? ' pick' : '')});
+  st.hand.forEach(c => {
+    const e = cardEl(c);
+    if (selected.has(c.c)) e.classList.add('sel');
+    if (canPick) e.addEventListener('click', () => {
+      selected.has(c.c) ? selected.delete(c.c) : selected.add(c.c); render();
+    });
+    hand.append(e);
+  });
+  root.replaceChildren(el('div', {id: 'app'},
+    el('div', {id: 'main'},
+      el('div', {id: 'topbar'}, el('b', {}, 'GURSCH'), el('span', {class: 'small'}, 'Bord ' + st.room), el('span', {class: 'sp'}),
+        el('span', {class: 'small'}, 'Lägst poäng vinner')),
+      tw, el('div', {id: 'bottom'}, action, hand)),
+    sidePanel()));
+}
+
+function btn(label, fn, primary, disabled) {
+  return el('button', {class: primary ? 'primary' : '', onclick: fn, disabled: disabled ? 'disabled' : null}, label);
+}
+function callButtons(withKeep) {
+  const out = [];
+  if (withKeep) out.push(btn('Behåll', () => act(null)));
+  out.push(btn('Game', () => act(0), true));
+  for (let i = 1; i <= 5; i++) out.push(btn(String(i), () => act(i)));
+  return out;
+}
+
+function renderAction(box) {
+  const p = st.prompt;
+  if (!p) {
+    const who = st.players.filter(x => x.acting).map(x => x.name);
+    box.append(el('span', {class: 'small'}, who.length ? 'Väntar på: ' + who.join(', ') : '…'));
+    return;
+  }
+  const T = t => box.append(el('span', {class: 'title'}, t));
+  const d = p.data;
+  switch (p.kind) {
+    case 'multiplier':
+      T('Välj multipel för rundan:');
+      for (let i = 1; i <= 10; i++) box.append(btn('x' + i, () => act(i)));
+      box.append(btn('Dolt kort', () => act('h'), true));
+      break;
+    case 'full_swap':
+      T('Du har inga klädda kort eller ess. Byta alla fem?');
+      box.append(btn('Ja, byt alla', () => act(true), true), btn('Nej', () => act(false)));
+      break;
+    case 'call':
+      T('Du vann floppen – hur många kort slänger du?'); box.append(...callButtons(false));
+      break;
+    case 'join_swap':
+      T(`${d.who} slänger ${d.n} kort. Slänga exakt ${d.n}? (Nej = inga, och ur senare byten)`);
+      box.append(btn('Ja', () => act(true), true), btn('Nej', () => act(false)));
+      break;
+    case 'discard':
+      T(`Välj ${d.n} kort att slänga (${selected.size}/${d.n})`);
+      box.append(btn('Släng valda', () => act([...selected]), true, selected.size !== d.n));
+      break;
+    case 'propose':
+      T('Hur många kort vill du slänga?'); box.append(...callButtons(false));
+      break;
+    case 'revise': {
+      const pr = Object.entries(d.proposals).map(([s, v]) => `${st.players[s].name}: ${v === 0 ? 'game' : v}`).join(' · ');
+      T('Förslag – ' + pr + '. Ändra?'); box.append(...callButtons(true));
+      break;
+    }
+    case 'offer':
+      T(d.cards.length === 1 ? 'Uppvänt kort – vill du ha det?' : 'Uppvända kort – vill du ha dem?');
+      d.cards.forEach(c => box.append(cardEl(c, true)));
+      box.append(btn('Ta', () => act(true), true), btn('Nej tack', () => act(false)));
+      break;
+    case 'lead': {
+      const cards = st.hand.filter(c => selected.has(c.c));
+      const allSeven = cards.length > 0 && cards.every(c => c.r === 7);
+      const needVal = allSeven && cards.length < st.hand.length;
+      T('Du leder – välj kort av samma värde (7:or är jokrar)');
+      if (needVal) {
+        const sel = el('select', {onchange: e => leadValue = +e.target.value});
+        for (let r = 2; r <= 14; r++) { const o = el('option', {value: r}, RANKS[r]); if (r === leadValue) o.selected = true; sel.append(o); }
+        box.append(el('span', {class: 'small'}, '7:orna räknas som'), sel);
+      }
+      box.append(btn(cards.length === st.hand.length && cards.length ? 'Gå ut!' : 'Lägg ut', () => act({cards: [...selected], value: leadValue}), true, !cards.length));
+      break;
+    }
+    case 'respond': {
+      T(`Slå ${d.top_name} med ${d.k} kort (${selected.size}/${d.k})`);
+      box.append(btn('Lägg valda', () => act({cards: [...selected]}), true, selected.size !== d.k));
+      box.append(btn('Kan inte höja – lägg tvingade kort', () => act({forced: true})));
+      break;
+    }
+    case 'next_round':
+      T('Runda klar.'); box.append(btn('Nästa runda', () => { closeModal(); act('next'); }, true), btn('Avsluta spelet', () => { closeModal(); act('stop'); }));
+      break;
+  }
+}
+
+let shownResult = null;
+function closeModal() { $('#modal').style.display = 'none'; }
+function renderResult() {
+  const r = st.result;
+  if (!r) { shownResult = null; closeModal(); return; }
+  const key = st.room + r.round;
+  const m = $('#modal'), box = $('#modalbox');
+  if (shownResult === key && m.style.display === 'flex') return;
+  if (shownResult === key) return;           // stängd av spelaren
+  shownResult = key;
+  box.replaceChildren(
+    el('h2', {style: 'margin-top:0'}, `Runda ${r.round} klar`),
+    el('div', {class: 'small'}, 'Multipel x' + r.mult + (r.hidden ? ` (dolda kortet var ${r.hidden})` : '')),
+    el('table', {class: 'res'},
+      el('tr', {}, ['Spelare', 'Kvarvarande kort', 'Poäng', 'Rundan', 'Totalt'].map(h => el('th', {}, h))),
+      r.rows.map(w => el('tr', {class: w.winner ? 'win' : ''},
+        el('td', {}, w.name + (w.out ? ' (gick ut)' : '')), el('td', {}, w.out ? 'alla utlagda' : (w.cards.join(' ') || '–')),
+        el('td', {}, w.raw), el('td', {}, w.score), el('td', {}, w.total)))),
+    el('div', {style: 'margin-top:14px;text-align:right'}, btn('Stäng', closeModal)));
+  m.style.display = 'flex';
+}
+</script>
+</body>
+</html>
