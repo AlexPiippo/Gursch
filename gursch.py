@@ -152,6 +152,8 @@ def classify_play(hand, cards, top):
     ok, val = analyse(cards)
     if ok and val is not None and val > top:
         return "capture", val
+    if ok and any(c.is_seven for c in cards) and (val is None or val == top):
+        return "match", top  # 7an matchar bordets värde och tar ledningen utan att höja
     higher = [c for c in hand if not c.is_seven and c.rank > top]
     m = min(k, len(higher))
     if sum(1 for c in cards if c in higher) != m:
@@ -182,6 +184,25 @@ def capture_options(hand, k, top):
     opts.sort(key=lambda o: (o[0] > 0, o[1], o[0]))
     return opts
 
+def match_options(hand, k, top):
+    """k kort med minst en 7a som matchar bordets värde (tar ledningen utan att höja)."""
+    sevens = [c for c in hand if c.is_seven]
+    real = [c for c in hand if not c.is_seven and c.rank == top][:k - 1]
+    need = k - len(real)
+    if not sevens or len(sevens) < need:
+        return None
+    return real + sevens[:need]
+
+
+def bot_choose(hand, k, top):
+    """Datorspelarens svar: höj om möjligt, annars matcha med 7a, annars tvingat drag."""
+    opts = capture_options(hand, k, top)
+    if opts:
+        return opts[0][2]
+    m = match_options(hand, k, top)
+    if m:
+        return m
+    return forced_play(hand, k, top)
 
 def keep_score(card, hand):
     """Hur värdefullt ett kort är att behålla (för datorspelarna)."""
@@ -485,10 +506,7 @@ class Game:
 
     def bot_response(self, seat, k, top):
         hand = self.hands[seat]
-        opts = capture_options(hand, k, top)
-        if opts:
-            return opts[0][2]
-        return forced_play(hand, k, top)
+        return bot_choose(hand, k, top)
 
     def play_phase(self, leader):
         """Spelar tills någon går ut. Returnerar (utgångsspelare, värde, antal kort)."""
@@ -519,6 +537,9 @@ class Game:
                     top, winner = val, s
                     print(f"  {self.names[s]} lägger {GROUP_NAMES.get(k, '')}{rank_name(val)}: {fmt(resp)} "
                           f"– tar över ledningen")
+                elif kind == "match":
+                    winner = s
+                    print(f"  {self.names[s]} matchar {rank_name(top)} med 7a: {fmt(resp)} – tar över ledningen")
                 else:
                     print(f"  {self.names[s]} kan inte höja och lägger: {fmt(resp)}")
             print(f"  {self.names[winner]} vinner rundan och lägger nästa.")
